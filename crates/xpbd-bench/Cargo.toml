@@ -1,0 +1,15 @@
+[package]
+name = "xpbd-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nalgebra = { workspace = true }
+xpbd-core = { path = "../xpbd-core" }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[[bin]]
+name = "xpbd-bench"
+path = "src/main.rs"

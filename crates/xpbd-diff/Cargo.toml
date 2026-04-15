@@ -1,0 +1,11 @@
+[package]
+name = "xpbd-diff"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nalgebra = { workspace = true }
+xpbd-core = { path = "../xpbd-core" }
+
+[dev-dependencies]
+approx = { workspace = true }
