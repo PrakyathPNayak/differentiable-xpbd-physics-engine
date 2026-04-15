@@ -3,9 +3,13 @@ use crate::constraint::Constraint;
 use crate::particle::ParticleSystem;
 use crate::types::SimConfig;
 
+/// Main XPBD simulation driver.
+///
+/// Implements the substep loop: predict → reset λ → project → collide → update velocities.
 pub struct XPBDSolver;
 
 impl XPBDSolver {
+    /// Advance the simulation by one frame (dt) split into `config.substeps` substeps.
     pub fn step(
         particles: &mut ParticleSystem,
         constraints: &mut [Box<dyn Constraint>],
@@ -14,51 +18,43 @@ impl XPBDSolver {
     ) {
         let sub_dt = config.dt / config.substeps as f64;
 
-        // Apply gravity as external force
-        for i in 0..particles.len() {
-            particles.external_forces[i] = config.gravity / particles.inv_masses[i].max(1e-20);
-            // F = m*g, but we store force, and apply_external_forces does F * inv_mass * dt = g*dt
-            // Actually let's just store gravity * mass: F = m*g
-            // apply_external_forces does: v += F * inv_mass * dt = g * dt. Good.
-            // But for inv_mass == 0 (static), it won't apply. Also we need F = m * g = g / inv_mass.
-            // Simpler: just set external_forces to gravity directly and adjust apply_external_forces.
-        }
-        // Actually, let's set external force = gravity (acceleration) and modify apply to treat it as acceleration.
+        // Treat gravity as acceleration: external_forces stores acceleration directly.
+        // In the substep loop, velocity is updated as v += a * dt (not F * inv_mass * dt).
         for i in 0..particles.len() {
             particles.external_forces[i] = config.gravity;
         }
 
         for _ in 0..config.substeps {
-            // Apply external forces (as acceleration: v += a * dt)
+            // Apply external forces as acceleration: v += a * dt
             for i in 0..particles.len() {
                 if particles.inv_masses[i] > 0.0 {
                     particles.velocities[i] += particles.external_forces[i] * sub_dt;
                 }
             }
 
-            // Predict positions
+            // Predict positions: x_prev = x; x += v * dt
             particles.predict_positions(sub_dt);
 
-            // Reset lambdas
+            // Reset Lagrange multipliers at the start of each substep
             for c in constraints.iter_mut() {
                 c.reset_lambda();
             }
 
-            // Solver iterations
+            // Solver iterations: project constraints with lambda accumulation
             for _ in 0..config.num_solver_iterations {
-                for c in constraints.iter() {
+                for c in constraints.iter_mut() {
                     c.project(particles, sub_dt);
                 }
             }
 
-            // Collision
+            // Resolve collisions (position-level)
             resolve_collisions(particles, colliders);
 
-            // Update velocities
+            // Update velocities from position deltas: v = (x - x_prev) / dt
             particles.update_velocities(sub_dt);
         }
 
-        // Damping
+        // Global velocity damping
         particles.apply_damping(config.damping);
     }
 }

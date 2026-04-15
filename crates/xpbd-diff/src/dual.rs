@@ -9,18 +9,22 @@ pub struct Dual {
 }
 
 impl Dual {
+    /// Create a new dual number with the given value and derivative.
     pub fn new(val: f64, deriv: f64) -> Self {
         Self { val, deriv }
     }
 
+    /// Create a constant (derivative = 0).
     pub fn constant(val: f64) -> Self {
         Self { val, deriv: 0.0 }
     }
 
+    /// Create a variable (derivative = 1) for differentiation.
     pub fn variable(val: f64) -> Self {
         Self { val, deriv: 1.0 }
     }
 
+    /// Square root with derivative propagation: `d(√x)/dx = 1/(2√x)`.
     pub fn sqrt(self) -> Self {
         let s = self.val.sqrt();
         Self {
@@ -33,6 +37,7 @@ impl Dual {
         }
     }
 
+    /// Absolute value with derivative propagation.
     pub fn abs(self) -> Self {
         if self.val >= 0.0 {
             self

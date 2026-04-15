@@ -12,12 +12,14 @@ pub fn safe_normalize(v: Vec3) -> Vec3 {
     }
 }
 
-/// Area of triangle formed by vertices a, b, c.
+/// Area of the triangle formed by vertices a, b, c.
 pub fn triangle_area(a: Vec3, b: Vec3, c: Vec3) -> Real {
     0.5 * (b - a).cross(&(c - a)).norm()
 }
 
-/// Signed volume of tetrahedron formed by vertices a, b, c, d.
+/// Signed volume of the tetrahedron formed by vertices a, b, c, d.
+///
+/// `V = (1/6) · (b-a) × (c-a) · (d-a)`
 pub fn tet_volume(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Real {
     (1.0 / 6.0) * (b - a).cross(&(c - a)).dot(&(d - a))
 }

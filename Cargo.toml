@@ -7,6 +7,14 @@ members = [
 ]
 resolver = "2"
 
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["XPBD Contributors"]
+repository = "https://github.com/xpbd-project/differentiable-xpbd-physics-engine"
+rust-version = "1.75"
+
 [workspace.dependencies]
 nalgebra = { version = "0.33", features = ["serde-serialize"] }
 serde = { version = "1", features = ["derive"] }
@@ -18,3 +26,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 approx = "0.5"
 clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

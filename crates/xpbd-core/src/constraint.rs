@@ -2,12 +2,21 @@ use crate::particle::ParticleSystem;
 use crate::types::{Real, Vec3};
 
 /// Trait for XPBD constraints.
+///
+/// XPBD constraints accumulate Lagrange multipliers (lambda) across solver
+/// iterations within each substep. The `project` method takes `&mut self`
+/// so that implementations can update their internal lambda values.
 pub trait Constraint: Send + Sync {
-    /// Project the constraint (modify particle positions).
-    fn project(&self, particles: &mut ParticleSystem, dt: Real);
-    /// Compute constraint energy (C²/(2·compliance)) for diagnostics.
+    /// Project the constraint using the XPBD update rule.
+    ///
+    /// Computes the position correction Δx = -α̃⁻¹ · ∇C · Δλ and
+    /// accumulates the Lagrange multiplier: λ += Δλ.
+    fn project(&mut self, particles: &mut ParticleSystem, dt: Real);
+
+    /// Compute constraint energy C²/(2·compliance) for diagnostics.
     fn compute_energy(&self, particles: &ParticleSystem) -> Real;
-    /// Reset accumulated lambda (called at start of each substep).
+
+    /// Reset accumulated lambda (called at the start of each substep).
     fn reset_lambda(&mut self);
 }
 
@@ -49,7 +58,17 @@ impl DistanceConstraint {
 }
 
 impl Constraint for DistanceConstraint {
-    fn project(&self, particles: &mut ParticleSystem, dt: Real) {
+    /// Projects the distance constraint using XPBD.
+    ///
+    /// The constraint function is:
+    ///   C(x) = |x_a - x_b| - rest_length
+    ///
+    /// The position correction is:
+    ///   Δx = -α̃⁻¹ · ∇C · Δλ
+    ///
+    /// where α̃ = α/dt² (scaled compliance) and
+    ///   Δλ = (-C - α̃·λ) / (∇Cᵀ·M⁻¹·∇C + α̃)
+    fn project(&mut self, particles: &mut ParticleSystem, dt: Real) {
         let ia = self.particle_a;
         let ib = self.particle_b;
         let w_a = particles.inv_masses[ia];
@@ -60,28 +79,24 @@ impl Constraint for DistanceConstraint {
         }
 
         let diff = particles.positions[ia] - particles.positions[ib];
-        let dist = diff.norm();
-        if dist < 1e-12 {
+        let dist_sq = diff.norm_squared();
+        if dist_sq < 1e-24 {
             return;
         }
+        let dist = dist_sq.sqrt();
 
         let c = dist - self.rest_length;
         let alpha_tilde = self.compliance / (dt * dt);
 
         // grad_C for a = n, for b = -n, where n = diff/dist
-        // ∇C · M⁻¹ · ∇Cᵀ = w_a + w_b (since |n|=1)
+        // ∇Cᵀ · M⁻¹ · ∇C = w_a + w_b (since |n|=1)
         let d_lambda = -(c + alpha_tilde * self.lambda) / (w_sum + alpha_tilde);
 
         let n = diff / dist;
         particles.positions[ia] += n * (w_a * d_lambda);
         particles.positions[ib] -= n * (w_b * d_lambda);
 
-        // We can't mutate self through &self, so we use interior mutability pattern below.
-        // Actually, the trait takes &self. We need to use a Cell or similar.
-        // For simplicity, we'll use unsafe interior mutability with UnsafeCell.
-        // But better: let's change the trait to take &mut self.
-        // The task says &self for project, but we need to accumulate lambda.
-        // Let's use a Cell<Real> for lambda.
+        self.lambda += d_lambda;
     }
 
     fn compute_energy(&self, particles: &ParticleSystem) -> Real {
@@ -154,8 +169,17 @@ impl BendingConstraint {
 }
 
 impl Constraint for BendingConstraint {
+    /// Projects the bending (dihedral angle) constraint using XPBD.
+    ///
+    /// The constraint function is:
+    ///   C(x) = θ(x) - θ_rest
+    ///
+    /// where θ is the dihedral angle between the two triangles sharing
+    /// edge (p0, p1), with opposing vertices p2 and p3.
+    ///
+    /// Gradients are computed via central finite differences for robustness.
     #[allow(clippy::needless_range_loop)]
-    fn project(&self, particles: &mut ParticleSystem, dt: Real) {
+    fn project(&mut self, particles: &mut ParticleSystem, dt: Real) {
         let [i0, i1, i2, i3] = self.particles;
 
         let p0 = particles.positions[i0];
@@ -231,6 +255,8 @@ impl Constraint for BendingConstraint {
                 particles.positions[idx] += grad[local] * (particles.inv_masses[idx] * d_lambda);
             }
         }
+
+        self.lambda += d_lambda;
     }
 
     fn compute_energy(&self, particles: &ParticleSystem) -> Real {
@@ -292,7 +318,13 @@ impl VolumeConstraint {
 }
 
 impl Constraint for VolumeConstraint {
-    fn project(&self, particles: &mut ParticleSystem, dt: Real) {
+    /// Projects the tetrahedral volume constraint using XPBD.
+    ///
+    /// The constraint function is:
+    ///   C(x) = V(x) - V_rest
+    ///
+    /// where V = (1/6)·(p1-p0)×(p2-p0)·(p3-p0) is the signed tet volume.
+    fn project(&mut self, particles: &mut ParticleSystem, dt: Real) {
         let [i0, i1, i2, i3] = self.particles;
         let p0 = particles.positions[i0];
         let p1 = particles.positions[i1];
@@ -332,6 +364,8 @@ impl Constraint for VolumeConstraint {
                 particles.positions[idx] += grads[local] * (particles.inv_masses[idx] * d_lambda);
             }
         }
+
+        self.lambda += d_lambda;
     }
 
     fn compute_energy(&self, particles: &ParticleSystem) -> Real {
@@ -351,5 +385,301 @@ impl Constraint for VolumeConstraint {
 
     fn reset_lambda(&mut self) {
         self.lambda = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::particle::ParticleSystem;
+    use crate::types::Vec3;
+
+    fn two_particle_system(a: Vec3, b: Vec3) -> ParticleSystem {
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(a, Vec3::zeros(), 1.0);
+        ps.add_particle(b, Vec3::zeros(), 1.0);
+        ps
+    }
+
+    #[test]
+    fn test_distance_constraint_moves_particles() {
+        let mut ps = two_particle_system(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0));
+        let mut c = DistanceConstraint::new(0, 1, 1.0, 0.0001);
+        let dt = 1.0 / 60.0;
+
+        let initial_dist = (ps.positions[0] - ps.positions[1]).norm();
+        assert!((initial_dist - 2.0).abs() < 1e-10);
+
+        for _ in 0..10 {
+            c.project(&mut ps, dt);
+        }
+
+        let final_dist = (ps.positions[0] - ps.positions[1]).norm();
+        assert!(
+            (final_dist - 1.0).abs() < (initial_dist - 1.0).abs(),
+            "Constraint should move particles closer to rest length"
+        );
+    }
+
+    #[test]
+    fn test_lambda_accumulates_across_iterations() {
+        // Create 3 particles with 2 competing constraints to force multi-iteration convergence
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 0.0, 0.0), Vec3::zeros(), 0.0); // fixed
+        ps.add_particle(Vec3::new(1.5, 0.0, 0.0), Vec3::zeros(), 1.0);
+        ps.add_particle(Vec3::new(3.0, 0.0, 0.0), Vec3::zeros(), 1.0);
+
+        let mut c1 = DistanceConstraint::new(0, 1, 1.0, 0.001);
+        let mut c2 = DistanceConstraint::new(1, 2, 1.0, 0.001);
+        let dt = 1.0 / 60.0;
+
+        assert!(c1.lambda.abs() < 1e-15, "lambda should start at 0");
+
+        // Iteration 1
+        c1.project(&mut ps, dt);
+        c2.project(&mut ps, dt);
+        let lambda1_iter1 = c1.lambda;
+        assert!(
+            lambda1_iter1.abs() > 1e-10,
+            "lambda should be non-zero after first projection: {lambda1_iter1}"
+        );
+
+        // Iteration 2 — projecting c2 disturbs c1, so c1 should accumulate more
+        c1.project(&mut ps, dt);
+        c2.project(&mut ps, dt);
+        let lambda1_iter2 = c1.lambda;
+        assert!(
+            lambda1_iter2.abs() > lambda1_iter1.abs(),
+            "lambda should accumulate: |{lambda1_iter2}| > |{lambda1_iter1}|"
+        );
+    }
+
+    #[test]
+    fn test_lambda_reset() {
+        let mut ps = two_particle_system(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0));
+        let mut c = DistanceConstraint::new(0, 1, 1.0, 0.001);
+        let dt = 1.0 / 60.0;
+
+        c.project(&mut ps, dt);
+        assert!(c.lambda.abs() > 1e-10);
+
+        c.reset_lambda();
+        assert!(c.lambda.abs() < 1e-15, "lambda should be 0 after reset");
+    }
+
+    #[test]
+    fn test_xpbd_converges_faster_with_compliance() {
+        let dt = 1.0 / 60.0;
+        let iters = 5;
+
+        let mut ps_stiff = two_particle_system(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0));
+        let mut c_stiff = DistanceConstraint::new(0, 1, 1.0, 1e-6);
+        for _ in 0..iters {
+            c_stiff.project(&mut ps_stiff, dt);
+        }
+        let err_stiff = ((ps_stiff.positions[0] - ps_stiff.positions[1]).norm() - 1.0).abs();
+
+        let mut ps_comp = two_particle_system(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0));
+        let mut c_comp = DistanceConstraint::new(0, 1, 1.0, 0.1);
+        for _ in 0..iters {
+            c_comp.project(&mut ps_comp, dt);
+        }
+        let err_comp = ((ps_comp.positions[0] - ps_comp.positions[1]).norm() - 1.0).abs();
+
+        assert!(
+            err_stiff < err_comp,
+            "Stiffer constraint should converge more: err_stiff={err_stiff}, err_comp={err_comp}"
+        );
+    }
+
+    #[test]
+    fn test_zero_distance_particles_singularity() {
+        let mut ps = two_particle_system(Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, 1.0));
+        let mut c = DistanceConstraint::new(0, 1, 1.0, 0.001);
+        c.project(&mut ps, 1.0 / 60.0);
+        assert!(!ps.positions[0].x.is_nan());
+        assert!(!ps.positions[1].x.is_nan());
+    }
+
+    #[test]
+    fn test_zero_mass_particles_fixed() {
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 0.0, 0.0), Vec3::zeros(), 0.0);
+        ps.add_particle(Vec3::new(2.0, 0.0, 0.0), Vec3::zeros(), 1.0);
+        let mut c = DistanceConstraint::new(0, 1, 1.0, 0.0001);
+        let dt = 1.0 / 60.0;
+
+        let a_initial = ps.positions[0];
+        for _ in 0..10 {
+            c.project(&mut ps, dt);
+        }
+
+        assert!(
+            (ps.positions[0] - a_initial).norm() < 1e-15,
+            "Fixed particle should not move"
+        );
+        assert!(
+            (ps.positions[1].x - 2.0).abs() > 1e-10,
+            "Free particle should move towards rest length"
+        );
+    }
+
+    #[test]
+    fn test_both_zero_mass_no_movement() {
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 0.0, 0.0), Vec3::zeros(), 0.0);
+        ps.add_particle(Vec3::new(2.0, 0.0, 0.0), Vec3::zeros(), 0.0);
+        let mut c = DistanceConstraint::new(0, 1, 1.0, 0.001);
+        let a_initial = ps.positions[0];
+        let b_initial = ps.positions[1];
+        c.project(&mut ps, 1.0 / 60.0);
+        assert!((ps.positions[0] - a_initial).norm() < 1e-15);
+        assert!((ps.positions[1] - b_initial).norm() < 1e-15);
+    }
+
+    #[test]
+    fn test_energy_bounded() {
+        use crate::collision::Collider;
+        use crate::solver::XPBDSolver;
+        use crate::types::SimConfig;
+
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 0.0, 0.0), Vec3::zeros(), 0.0);
+        ps.add_particle(Vec3::new(1.5, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0), 1.0);
+
+        let mut constraints: Vec<Box<dyn Constraint>> =
+            vec![Box::new(DistanceConstraint::new(0, 1, 1.0, 0.001))];
+        let config = SimConfig {
+            dt: 1.0 / 60.0,
+            substeps: 1,
+            gravity: Vec3::zeros(),
+            num_solver_iterations: 10,
+            damping: 0.99, // light damping to test energy doesn't explode
+        };
+        let colliders: Vec<Collider> = vec![];
+
+        for _ in 0..200 {
+            XPBDSolver::step(&mut ps, &mut constraints, &colliders, &config);
+        }
+
+        // With damping, kinetic energy should decrease over time, not explode
+        let final_ke = 0.5 * ps.velocities[1].norm_squared();
+        assert!(
+            final_ke < 100.0,
+            "Energy should not explode: final_ke={final_ke}"
+        );
+        assert!(!ps.positions[1].x.is_nan(), "No NaN in positions");
+    }
+
+    #[test]
+    fn test_pure_ballistic_no_constraints() {
+        use crate::collision::Collider;
+        use crate::solver::XPBDSolver;
+        use crate::types::SimConfig;
+
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 10.0, 0.0), Vec3::zeros(), 1.0);
+
+        let mut constraints: Vec<Box<dyn Constraint>> = vec![];
+        let colliders: Vec<Collider> = vec![];
+        let config = SimConfig {
+            dt: 1.0 / 60.0,
+            substeps: 1,
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            num_solver_iterations: 10,
+            damping: 1.0,
+        };
+
+        XPBDSolver::step(&mut ps, &mut constraints, &colliders, &config);
+        assert!(
+            ps.positions[0].y < 10.0,
+            "Particle should fall under gravity"
+        );
+        assert!(!ps.positions[0].y.is_nan());
+    }
+
+    #[test]
+    fn test_single_particle_system() {
+        use crate::collision::Collider;
+        use crate::solver::XPBDSolver;
+        use crate::types::SimConfig;
+
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 5.0, 0.0), Vec3::zeros(), 1.0);
+
+        let mut constraints: Vec<Box<dyn Constraint>> = vec![];
+        let colliders: Vec<Collider> = vec![];
+        let config = SimConfig::default();
+
+        for _ in 0..10 {
+            XPBDSolver::step(&mut ps, &mut constraints, &colliders, &config);
+        }
+        assert!(!ps.positions[0].y.is_nan());
+    }
+
+    #[test]
+    fn test_collision_ground_plane() {
+        use crate::collision::Collider;
+        use crate::solver::XPBDSolver;
+        use crate::types::SimConfig;
+
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, -10.0, 0.0), 1.0);
+
+        let mut constraints: Vec<Box<dyn Constraint>> = vec![];
+        let colliders = vec![Collider::Plane {
+            normal: Vec3::new(0.0, 1.0, 0.0),
+            offset: 0.0,
+        }];
+        let config = SimConfig {
+            dt: 1.0 / 60.0,
+            substeps: 4,
+            gravity: Vec3::new(0.0, -9.81, 0.0),
+            num_solver_iterations: 10,
+            damping: 0.99,
+        };
+
+        for _ in 0..120 {
+            XPBDSolver::step(&mut ps, &mut constraints, &colliders, &config);
+        }
+
+        assert!(
+            ps.positions[0].y >= -1e-6,
+            "Particle should stay above ground: y={}",
+            ps.positions[0].y
+        );
+    }
+
+    #[test]
+    fn test_volume_constraint_compressed_tet() {
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 0.0, 0.0), Vec3::zeros(), 1.0);
+        ps.add_particle(Vec3::new(1.0, 0.0, 0.0), Vec3::zeros(), 1.0);
+        ps.add_particle(Vec3::new(0.0, 1.0, 0.0), Vec3::zeros(), 1.0);
+        ps.add_particle(Vec3::new(0.0, 0.0, 1.0), Vec3::zeros(), 1.0);
+
+        let rest_vol = crate::math_utils::tet_volume(
+            ps.positions[0],
+            ps.positions[1],
+            ps.positions[2],
+            ps.positions[3],
+        );
+        let mut c = VolumeConstraint::new([0, 1, 2, 3], rest_vol, 0.01);
+
+        // Slightly compress the tet
+        ps.positions[3] = Vec3::new(0.0, 0.0, 0.5);
+
+        let dt = 1.0 / 60.0;
+
+        // A single projection should accumulate lambda and modify positions
+        c.project(&mut ps, dt);
+
+        // Lambda should be non-zero (accumulated)
+        assert!(c.lambda.abs() > 1e-15, "Lambda should be accumulated");
+
+        // Positions should not be NaN
+        for p in &ps.positions {
+            assert!(!p.x.is_nan() && !p.y.is_nan() && !p.z.is_nan());
+        }
     }
 }

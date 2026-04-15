@@ -77,7 +77,14 @@ pub fn distance_constraint_value<S: DiffScalar>(
 }
 
 /// Differentiable distance constraint projection (single iteration).
+///
 /// Returns updated positions (ax, ay, az, bx, by, bz) and updated lambda.
+///
+/// # Singularity handling
+/// When `dist < 1e-12`, positions and lambda are returned unchanged. This
+/// introduces a non-differentiable branch point. In practice, well-separated
+/// initial configurations avoid this region. For gradients very close to the
+/// singularity, use finite differences as a cross-check.
 #[allow(clippy::too_many_arguments)]
 pub fn diff_distance_project<S: DiffScalar>(
     ax: S,
@@ -97,11 +104,15 @@ pub fn diff_distance_project<S: DiffScalar>(
     let dy = ay - by;
     let dz = az - bz;
     let dist_sq = dx * dx + dy * dy + dz * dz;
-    let dist = dist_sq.sqrt();
 
-    if dist.val() < 1e-12 {
+    // Guard: avoid division by zero when particles overlap.
+    // This check uses the primal value only so the branch does not
+    // corrupt dual derivatives for configurations away from the singularity.
+    if dist_sq.val() < 1e-24 {
         return (ax, ay, az, bx, by, bz, lambda);
     }
+
+    let dist = dist_sq.sqrt();
 
     let c = dist - rest_length;
     let alpha_tilde = compliance / (dt * dt);
@@ -265,6 +276,75 @@ mod tests {
         assert!(
             rel_err < 1e-4,
             "5-step gradient error too large: {rel_err} (dual={grad_dual}, fd={fd_grad})"
+        );
+    }
+
+    #[test]
+    fn test_gradients_away_from_singularity() {
+        // Verify dual-number gradients match finite differences for well-separated particles
+        let configs: Vec<(f64, f64)> = vec![
+            (2.0, 0.0), // along x-axis
+            (0.0, 3.0), // along y-axis
+            (1.5, 1.5), // diagonal
+        ];
+        let rest_length = 1.0;
+        let eps = 1e-7;
+
+        for (ax, ay) in configs {
+            let c_dual = distance_constraint_value(
+                Dual::new(ax, 1.0),
+                Dual::constant(ay),
+                Dual::constant(0.0),
+                Dual::constant(0.0),
+                Dual::constant(0.0),
+                Dual::constant(0.0),
+                Dual::constant(rest_length),
+            );
+
+            let c_plus = distance_constraint_value(ax + eps, ay, 0.0, 0.0, 0.0, 0.0, rest_length);
+            let c_minus = distance_constraint_value(ax - eps, ay, 0.0, 0.0, 0.0, 0.0, rest_length);
+            let grad_fd = (c_plus - c_minus) / (2.0 * eps);
+
+            let rel_err = (c_dual.deriv - grad_fd).abs() / grad_fd.abs().max(1e-10);
+            assert!(
+                rel_err < 1e-4,
+                "Gradient mismatch at ({ax},{ay}): dual={}, fd={grad_fd}, err={rel_err}",
+                c_dual.deriv
+            );
+        }
+    }
+
+    #[test]
+    fn test_singularity_behavior_documented() {
+        // When particles overlap (dist ~ 0), the constraint returns positions unchanged.
+        // This documents the non-differentiable branch: gradients are zero at the singularity.
+        let ax = 0.0_f64;
+        let bx = 0.0;
+
+        let result = diff_distance_project(
+            Dual::new(ax, 1.0),
+            Dual::constant(0.0),
+            Dual::constant(0.0),
+            Dual::constant(bx),
+            Dual::constant(0.0),
+            Dual::constant(0.0),
+            Dual::constant(1.0),
+            Dual::constant(1.0),
+            Dual::constant(1.0),
+            Dual::constant(0.001),
+            Dual::constant(1.0 / 60.0),
+            Dual::constant(0.0),
+        );
+
+        // At the singularity, positions should be returned unchanged
+        assert!(
+            (result.0.val - ax).abs() < 1e-15,
+            "Position should be unchanged at singularity"
+        );
+        // Gradient at singularity is identity (pass-through)
+        assert!(
+            (result.0.deriv - 1.0).abs() < 1e-15,
+            "Gradient should be identity (pass-through) at singularity"
         );
     }
 }

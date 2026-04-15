@@ -2,12 +2,18 @@ use crate::particle::ParticleSystem;
 use crate::types::{Real, Vec3};
 use serde::{Deserialize, Serialize};
 
+/// Collision primitive for position-level collision resolution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Collider {
+    /// Infinite half-space defined by a plane: `dot(x, normal) >= offset`.
     Plane { normal: Vec3, offset: Real },
+    /// Solid sphere. Particles inside are pushed to the surface.
     Sphere { center: Vec3, radius: Real },
 }
 
+/// Resolve particle–collider penetrations by projecting particles out.
+///
+/// Static particles (inv_mass == 0) are skipped.
 pub fn resolve_collisions(particles: &mut ParticleSystem, colliders: &[Collider]) {
     for i in 0..particles.len() {
         if particles.inv_masses[i] == 0.0 {
