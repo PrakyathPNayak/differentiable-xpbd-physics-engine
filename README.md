@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A Rust implementation of Extended Position-Based Dynamics (XPBD) with forward-mode
-automatic differentiation for inverse problems.
+automatic differentiation for inverse problems. This was an experimental project used to see the capabilities of different systems.
 
 ## XPBD Algorithm
 
