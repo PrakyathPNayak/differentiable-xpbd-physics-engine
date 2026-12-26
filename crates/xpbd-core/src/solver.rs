@@ -23,9 +23,7 @@ impl XPBDSolver {
 
         // Treat gravity as acceleration: external_forces stores acceleration directly.
         // In the substep loop, apply_external_forces updates v += a * dt.
-        for i in 0..particles.len() {
-            particles.external_forces[i] = config.gravity;
-        }
+        particles.external_forces.fill(config.gravity);
 
         for _ in 0..config.substeps {
             // Apply external forces as acceleration: v += a * dt

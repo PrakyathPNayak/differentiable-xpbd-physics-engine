@@ -91,8 +91,8 @@ impl ParticleSystem {
 
     /// Apply velocity damping: `v *= factor`.
     pub fn apply_damping(&mut self, factor: Real) {
-        for i in 0..self.len() {
-            self.velocities[i] *= factor;
+        for v in &mut self.velocities {
+            *v *= factor;
         }
     }
 }
