@@ -1,7 +1,7 @@
 use xpbd_diff::diff_constraint::diff_distance_project;
 use xpbd_diff::dual::Dual;
 
-use crate::optimizer::gradient_descent;
+use crate::optimizer::projected_gradient_descent;
 
 /// Run a simple 2-particle distance constraint simulation for `steps` projection iterations
 /// with the given compliance, and return the final position of particle A (x-component).
@@ -13,6 +13,7 @@ fn simulate_final_ax(
     dt: f64,
     steps: usize,
 ) -> f64 {
+    let compliance = compliance.max(0.0);
     let mut ax = init_ax;
     let mut lam = 0.0;
     for _ in 0..steps {
@@ -103,12 +104,14 @@ pub fn estimate_compliance(
     dt: f64,
     steps: usize,
 ) -> f64 {
+    let target_compliance = target_compliance.max(0.0);
+    let initial_guess = initial_guess.max(0.0);
     let target_ax = simulate_final_ax(init_ax, bx, rest_length, target_compliance, dt, steps);
 
     let f = |c: f64| compliance_loss(c, init_ax, bx, rest_length, target_ax, dt, steps);
     let g = |c: f64| compliance_loss_grad(c, init_ax, bx, rest_length, target_ax, dt, steps);
 
-    gradient_descent(f, g, initial_guess, 1e-6, 5000, 1e-12)
+    projected_gradient_descent(f, g, initial_guess, 1e-6, 5000, 1e-12, 0.0, f64::INFINITY)
 }
 
 #[cfg(test)]
@@ -139,6 +142,15 @@ mod tests {
         assert!(
             rel_err < 0.1,
             "Compliance estimation error too large: estimated={estimated}, target={target_compliance}, rel_err={rel_err}"
+        );
+    }
+
+    #[test]
+    fn test_parameter_estimation_clamps_non_negative() {
+        let estimated = estimate_compliance(2.0, 0.0, 1.0, 0.0, -0.05, 1.0 / 60.0, 10);
+        assert!(
+            estimated >= 0.0 && estimated.is_finite(),
+            "Compliance must remain non-negative and finite, got {estimated}"
         );
     }
 }

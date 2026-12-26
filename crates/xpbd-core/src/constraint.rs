@@ -338,11 +338,17 @@ impl Constraint for VolumeConstraint {
             return;
         }
 
-        // Gradients of tet_volume w.r.t. each vertex
-        let grad0 = (p1 - p3).cross(&(p2 - p3)) / 6.0;
-        let grad1 = (p2 - p3).cross(&(p0 - p3)) / 6.0;
-        let grad2 = (p0 - p3).cross(&(p1 - p3)) / 6.0;
-        let grad3 = -grad0 - grad1 - grad2;
+        // Gradients of signed tet_volume w.r.t. each vertex:
+        //   V = (1/6) · (p1 - p0) × (p2 - p0) · (p3 - p0)
+        // By cyclic permutation of the scalar triple product and translation invariance:
+        //   ∂V/∂p1 = (1/6) · (p2 - p0) × (p3 - p0)
+        //   ∂V/∂p2 = (1/6) · (p3 - p0) × (p1 - p0)
+        //   ∂V/∂p3 = (1/6) · (p1 - p0) × (p2 - p0)
+        //   ∂V/∂p0 = -(∂V/∂p1 + ∂V/∂p2 + ∂V/∂p3)
+        let grad1 = (p2 - p0).cross(&(p3 - p0)) / 6.0;
+        let grad2 = (p3 - p0).cross(&(p1 - p0)) / 6.0;
+        let grad3 = (p1 - p0).cross(&(p2 - p0)) / 6.0;
+        let grad0 = -grad1 - grad2 - grad3;
 
         let grads = [grad0, grad1, grad2, grad3];
         let indices = [i0, i1, i2, i3];
@@ -664,22 +670,111 @@ mod tests {
             ps.positions[2],
             ps.positions[3],
         );
-        let mut c = VolumeConstraint::new([0, 1, 2, 3], rest_vol, 0.01);
+        let mut c = VolumeConstraint::new([0, 1, 2, 3], rest_vol, 1e-6);
 
-        // Slightly compress the tet
+        // Compress the tet
         ps.positions[3] = Vec3::new(0.0, 0.0, 0.5);
+        let initial_vol = crate::math_utils::tet_volume(
+            ps.positions[0],
+            ps.positions[1],
+            ps.positions[2],
+            ps.positions[3],
+        );
+        let initial_err = (initial_vol - rest_vol).abs();
 
         let dt = 1.0 / 60.0;
+        for _ in 0..20 {
+            c.project(&mut ps, dt);
+        }
 
-        // A single projection should accumulate lambda and modify positions
-        c.project(&mut ps, dt);
+        let final_vol = crate::math_utils::tet_volume(
+            ps.positions[0],
+            ps.positions[1],
+            ps.positions[2],
+            ps.positions[3],
+        );
+        let final_err = (final_vol - rest_vol).abs();
 
         // Lambda should be non-zero (accumulated)
         assert!(c.lambda.abs() > 1e-15, "Lambda should be accumulated");
+        assert!(
+            final_vol > initial_vol,
+            "Compressed tet should expand: initial_vol={initial_vol}, final_vol={final_vol}"
+        );
+        assert!(
+            final_err < initial_err * 0.1,
+            "Volume should converge toward rest_vol={rest_vol}: initial_err={initial_err}, final_err={final_err}"
+        );
 
         // Positions should not be NaN
         for p in &ps.positions {
             assert!(!p.x.is_nan() && !p.y.is_nan() && !p.z.is_nan());
         }
+    }
+
+    #[test]
+    fn test_volume_constraint_gradient_matches_finite_diff() {
+        // Asymmetric tetrahedron to catch any sign or vertex-permutation errors
+        let pts = [
+            Vec3::new(0.1, 0.2, 0.3),
+            Vec3::new(1.3, 0.4, -0.2),
+            Vec3::new(0.0, 1.5, 0.6),
+            Vec3::new(0.4, -0.3, 1.7),
+        ];
+        let [p0, p1, p2, p3] = pts;
+
+        let grad1 = (p2 - p0).cross(&(p3 - p0)) / 6.0;
+        let grad2 = (p3 - p0).cross(&(p1 - p0)) / 6.0;
+        let grad3 = (p1 - p0).cross(&(p2 - p0)) / 6.0;
+        let grad0 = -grad1 - grad2 - grad3;
+        let analytic = [grad0, grad1, grad2, grad3];
+
+        let eps = 1e-7;
+        for v in 0..4 {
+            for axis in 0..3 {
+                let mut plus = pts;
+                let mut minus = pts;
+                plus[v][axis] += eps;
+                minus[v][axis] -= eps;
+                let v_plus = crate::math_utils::tet_volume(plus[0], plus[1], plus[2], plus[3]);
+                let v_minus = crate::math_utils::tet_volume(minus[0], minus[1], minus[2], minus[3]);
+                let fd = (v_plus - v_minus) / (2.0 * eps);
+                let err = (analytic[v][axis] - fd).abs();
+                assert!(
+                    err < 1e-9,
+                    "Volume gradient mismatch at vertex {v} axis {axis}: analytic={}, fd={fd}",
+                    analytic[v][axis]
+                );
+            }
+        }
+
+        // Verify a single projection with one free vertex moves along +grad for a compressed tet
+        let rest_vol = crate::math_utils::tet_volume(p0, p1, p2, p3);
+        let mut ps = ParticleSystem::new();
+        for (i, &p) in pts.iter().enumerate() {
+            let mass = if i == 3 { 1.0 } else { 0.0 };
+            ps.add_particle(p, Vec3::zeros(), mass);
+        }
+        ps.positions[3] -= grad3.normalize() * 0.05;
+        let before_vol = crate::math_utils::tet_volume(
+            ps.positions[0],
+            ps.positions[1],
+            ps.positions[2],
+            ps.positions[3],
+        );
+        assert!(before_vol < rest_vol);
+
+        let mut c = VolumeConstraint::new([0, 1, 2, 3], rest_vol, 0.0);
+        c.project(&mut ps, 1.0 / 60.0);
+        let after_vol = crate::math_utils::tet_volume(
+            ps.positions[0],
+            ps.positions[1],
+            ps.positions[2],
+            ps.positions[3],
+        );
+        assert!(
+            (after_vol - rest_vol).abs() < (before_vol - rest_vol).abs(),
+            "Single projection should move volume closer to rest_vol: before={before_vol}, after={after_vol}, rest={rest_vol}"
+        );
     }
 }

@@ -1,11 +1,58 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::optimizer::gradient_descent;
-use xpbd_diff::diff_constraint::diff_distance_project;
+use xpbd_diff::diff_constraint::{diff_distance_project, DiffScalar};
 use xpbd_diff::dual::Dual;
 
+/// Generic XPBD simulation of a single particle (A) connected to a fixed particle (B)
+/// with a distance constraint, updating velocity each step as `v = (x - x_prev) / dt`.
+/// Returns final x-position of particle A.
+fn simulate_with_init_vx_generic<S: DiffScalar>(
+    init_ax: S,
+    bx: S,
+    init_vx: S,
+    rest_length: S,
+    compliance: S,
+    dt: S,
+    num_steps: usize,
+    num_iters: usize,
+) -> S {
+    if dt.val() <= 0.0 || !dt.val().is_finite() {
+        return init_ax;
+    }
+    let zero = S::zero();
+    let one = S::one();
+    let mut ax = init_ax;
+    let mut vx = init_vx;
+    for _ in 0..num_steps {
+        let prev_ax = ax;
+        ax = ax + vx * dt;
+        let mut lam = zero;
+        for _ in 0..num_iters {
+            let r = diff_distance_project(
+                ax,
+                zero,
+                zero,
+                bx,
+                zero,
+                zero,
+                one,
+                zero,
+                rest_length,
+                compliance,
+                dt,
+                lam,
+            );
+            ax = r.0;
+            lam = r.6;
+        }
+        vx = (ax - prev_ax) / dt;
+    }
+    ax
+}
+
 /// Simulate a single particle (A) connected to a fixed particle (B) with a distance constraint,
-/// under simple ballistic motion + constraint projection.
+/// using full per-step XPBD predict and velocity update (`v = (x - x_prev) / dt`).
 /// Returns final x-position of particle A.
 fn simulate_with_init_vx(
     init_ax: f64,
@@ -17,33 +64,16 @@ fn simulate_with_init_vx(
     num_steps: usize,
     num_iters: usize,
 ) -> f64 {
-    let mut ax = init_ax;
-    for step in 0..num_steps {
-        // Simple ballistic step: x += v * dt (only first step uses velocity)
-        if step == 0 {
-            ax += init_vx * dt;
-        }
-        let mut lam = 0.0;
-        for _ in 0..num_iters {
-            let r = diff_distance_project(
-                ax,
-                0.0,
-                0.0,
-                bx,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                rest_length,
-                compliance,
-                dt,
-                lam,
-            );
-            ax = r.0;
-            lam = r.6;
-        }
-    }
-    ax
+    simulate_with_init_vx_generic(
+        init_ax,
+        bx,
+        init_vx,
+        rest_length,
+        compliance,
+        dt,
+        num_steps,
+        num_iters,
+    )
 }
 
 /// Compute loss = (final_ax - target)^2 for a given initial velocity.
@@ -83,34 +113,16 @@ fn velocity_loss_grad(
     num_steps: usize,
     num_iters: usize,
 ) -> f64 {
-    let d_init_vx = Dual::new(init_vx, 1.0);
-    let d_dt = Dual::constant(dt);
-
-    let mut d_ax = Dual::constant(init_ax);
-    for step in 0..num_steps {
-        if step == 0 {
-            d_ax = d_ax + d_init_vx * d_dt;
-        }
-        let mut d_lam = Dual::constant(0.0);
-        for _ in 0..num_iters {
-            let r = diff_distance_project(
-                d_ax,
-                Dual::constant(0.0),
-                Dual::constant(0.0),
-                Dual::constant(bx),
-                Dual::constant(0.0),
-                Dual::constant(0.0),
-                Dual::constant(1.0),
-                Dual::constant(0.0),
-                Dual::constant(rest_length),
-                Dual::constant(compliance),
-                Dual::constant(dt),
-                d_lam,
-            );
-            d_ax = r.0;
-            d_lam = r.6;
-        }
-    }
+    let d_ax = simulate_with_init_vx_generic(
+        Dual::constant(init_ax),
+        Dual::constant(bx),
+        Dual::new(init_vx, 1.0),
+        Dual::constant(rest_length),
+        Dual::constant(compliance),
+        Dual::constant(dt),
+        num_steps,
+        num_iters,
+    );
 
     let residual = d_ax.val - target;
     2.0 * residual * d_ax.deriv
@@ -212,6 +224,60 @@ mod tests {
         assert!(
             err < 0.05,
             "Trajectory matching error too large: final={final_ax}, target={target_ax}, err={err}"
+        );
+    }
+
+    #[test]
+    fn test_velocity_loss_grad_matches_finite_diff() {
+        let init_ax = 0.0;
+        let bx = -2.0;
+        let rest_length = 2.0;
+        let compliance = 0.01;
+        let dt = 1.0 / 60.0;
+        let num_steps = 3;
+        let num_iters = 5;
+        let target = 2.1;
+        let vx = 6.0;
+
+        let grad_ad = velocity_loss_grad(
+            vx,
+            init_ax,
+            bx,
+            target,
+            rest_length,
+            compliance,
+            dt,
+            num_steps,
+            num_iters,
+        );
+        let eps = 1e-6;
+        let l_plus = velocity_loss(
+            vx + eps,
+            init_ax,
+            bx,
+            target,
+            rest_length,
+            compliance,
+            dt,
+            num_steps,
+            num_iters,
+        );
+        let l_minus = velocity_loss(
+            vx - eps,
+            init_ax,
+            bx,
+            target,
+            rest_length,
+            compliance,
+            dt,
+            num_steps,
+            num_iters,
+        );
+        let grad_fd = (l_plus - l_minus) / (2.0 * eps);
+        let rel_err = (grad_ad - grad_fd).abs() / grad_fd.abs().max(1e-10);
+        assert!(
+            rel_err < 1e-5,
+            "Velocity loss grad mismatch: ad={grad_ad}, fd={grad_fd}, rel_err={rel_err}"
         );
     }
 }

@@ -16,21 +16,20 @@ impl XPBDSolver {
         colliders: &[Collider],
         config: &SimConfig,
     ) {
+        if config.substeps == 0 || config.dt <= 0.0 || !config.dt.is_finite() {
+            return;
+        }
         let sub_dt = config.dt / config.substeps as f64;
 
         // Treat gravity as acceleration: external_forces stores acceleration directly.
-        // In the substep loop, velocity is updated as v += a * dt (not F * inv_mass * dt).
+        // In the substep loop, apply_external_forces updates v += a * dt.
         for i in 0..particles.len() {
             particles.external_forces[i] = config.gravity;
         }
 
         for _ in 0..config.substeps {
             // Apply external forces as acceleration: v += a * dt
-            for i in 0..particles.len() {
-                if particles.inv_masses[i] > 0.0 {
-                    particles.velocities[i] += particles.external_forces[i] * sub_dt;
-                }
-            }
+            particles.apply_external_forces(sub_dt);
 
             // Predict positions: x_prev = x; x += v * dt
             particles.predict_positions(sub_dt);
@@ -56,5 +55,35 @@ impl XPBDSolver {
 
         // Global velocity damping
         particles.apply_damping(config.damping);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Vec3;
+
+    #[test]
+    fn test_step_guards_zero_substeps_and_zero_dt() {
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::new(0.0, 5.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 1.0);
+        let mut constraints: Vec<Box<dyn Constraint>> = Vec::new();
+        let colliders: Vec<Collider> = Vec::new();
+
+        let zero_substeps = SimConfig {
+            substeps: 0,
+            ..SimConfig::default()
+        };
+        XPBDSolver::step(&mut ps, &mut constraints, &colliders, &zero_substeps);
+        assert_eq!(ps.positions[0], Vec3::new(0.0, 5.0, 0.0));
+        assert_eq!(ps.velocities[0], Vec3::new(1.0, 0.0, 0.0));
+
+        let zero_dt = SimConfig {
+            dt: 0.0,
+            ..SimConfig::default()
+        };
+        XPBDSolver::step(&mut ps, &mut constraints, &colliders, &zero_dt);
+        assert_eq!(ps.positions[0], Vec3::new(0.0, 5.0, 0.0));
+        assert_eq!(ps.velocities[0], Vec3::new(1.0, 0.0, 0.0));
     }
 }

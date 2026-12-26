@@ -5,7 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - 2024-01-01
+## [Unreleased]
+
+### Fixed
+
+- **Critical**: Inverted gradient signs in `VolumeConstraint::project` (all four vertex gradients were negated relative to `tet_volume`)
+- Degenerate collinear `BendingConstraint` indices in `cloth_simulation` example (now wired across interior horizontal, vertical, and diagonal edges)
+- Reconciled `ParticleSystem::apply_external_forces` with `XPBDSolver::step` (both now treat `external_forces` as accelerations) and guarded zero/non-positive/non-finite `dt` and `substeps == 0`
+- Guarded `Dual::div` against zero divisors and underflowing denominators
+- Added backtracking line search and non-negative compliance clamping in `xpbd-inverse`, and fixed per-step velocity updates in `trajectory_matching`
+- Updated CI workflow triggers (`main` and `master`), package metadata, license, README badge/scope notes, and guarded `.cargo/env` sourcing in `scripts/check_all.sh`
+
+## [0.1.0] - 2026-04-16
 
 ### Added
 

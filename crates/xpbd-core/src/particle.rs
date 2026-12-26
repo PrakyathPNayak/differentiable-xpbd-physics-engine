@@ -55,11 +55,13 @@ impl ParticleSystem {
 
     /// Apply external forces as accelerations: `v += a * dt`.
     ///
-    /// Only affects dynamic particles (inv_mass > 0).
+    /// Note: despite the legacy field name `external_forces`, entries store
+    /// accelerations (matching `XPBDSolver::step`). Only affects dynamic
+    /// particles (inv_mass > 0).
     pub fn apply_external_forces(&mut self, dt: Real) {
         for i in 0..self.len() {
             if self.inv_masses[i] > 0.0 {
-                self.velocities[i] += self.external_forces[i] * self.inv_masses[i] * dt;
+                self.velocities[i] += self.external_forces[i] * dt;
             }
         }
     }
@@ -76,6 +78,9 @@ impl ParticleSystem {
 
     /// Recompute velocities from position changes: `v = (x - x_prev) / dt`.
     pub fn update_velocities(&mut self, dt: Real) {
+        if dt == 0.0 || !dt.is_finite() {
+            return;
+        }
         let inv_dt = 1.0 / dt;
         for i in 0..self.len() {
             if self.inv_masses[i] > 0.0 {
@@ -95,5 +100,26 @@ impl ParticleSystem {
 impl Default for ParticleSystem {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_apply_external_forces_as_acceleration() {
+        let mut ps = ParticleSystem::new();
+        ps.add_particle(Vec3::zeros(), Vec3::zeros(), 0.0); // static
+        ps.add_particle(Vec3::zeros(), Vec3::zeros(), 2.0); // dynamic, mass != 1
+        let g = Vec3::new(0.0, -9.81, 0.0);
+        ps.external_forces[0] = g;
+        ps.external_forces[1] = g;
+
+        let dt = 0.5;
+        ps.apply_external_forces(dt);
+
+        assert_eq!(ps.velocities[0], Vec3::zeros());
+        assert!((ps.velocities[1] - g * dt).norm() < 1e-12);
     }
 }

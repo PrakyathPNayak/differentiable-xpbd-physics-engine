@@ -11,8 +11,8 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-authors = ["XPBD Contributors"]
-repository = "https://github.com/xpbd-project/differentiable-xpbd-physics-engine"
+authors = ["Prakyath P Nayak"]
+repository = "https://github.com/PrakyathPNayak/differentiable-xpbd-physics-engine"
 rust-version = "1.75"
 
 [workspace.dependencies]

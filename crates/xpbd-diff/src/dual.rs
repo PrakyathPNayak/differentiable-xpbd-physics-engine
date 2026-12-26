@@ -103,10 +103,21 @@ impl Mul for Dual {
 
 impl Div for Dual {
     type Output = Self;
+    /// Division with derivative propagation: `d(a/b) = (a'b - ab') / b²`.
+    ///
+    /// Guards against zero divisors (or `rhs.val²` underflowing to zero) by
+    /// returning `Dual::new(0.0, 0.0)` instead of propagating `NaN`/`Inf`.
     fn div(self, rhs: Self) -> Self {
+        let denom = rhs.val * rhs.val;
+        if rhs.val == 0.0 || denom == 0.0 {
+            return Self {
+                val: 0.0,
+                deriv: 0.0,
+            };
+        }
         Self {
             val: self.val / rhs.val,
-            deriv: (self.deriv * rhs.val - self.val * rhs.deriv) / (rhs.val * rhs.val),
+            deriv: (self.deriv * rhs.val - self.val * rhs.deriv) / denom,
         }
     }
 }
@@ -151,5 +162,34 @@ mod tests {
         let s = x.sqrt();
         assert!((s.val - 2.0).abs() < 1e-10);
         assert!((s.deriv - 0.25).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_dual_div_by_zero_guard() {
+        let a = Dual::new(3.0, 1.0);
+        let zero = Dual::new(0.0, 2.0);
+        let res = a / zero;
+        assert!(res.val.is_finite() && res.deriv.is_finite());
+        assert_eq!(res.val, 0.0);
+        assert_eq!(res.deriv, 0.0);
+
+        let tiny = Dual::new(1e-200, 1.0);
+        let res_tiny = a / tiny;
+        assert!(res_tiny.val.is_finite() && res_tiny.deriv.is_finite());
+        assert_eq!(res_tiny.val, 0.0);
+        assert_eq!(res_tiny.deriv, 0.0);
+    }
+
+    #[test]
+    fn test_dual_vec3_construction() {
+        let v = DualVec3::new(
+            Dual::new(1.0, 1.0),
+            Dual::constant(2.0),
+            Dual::constant(3.0),
+        );
+        assert!((v.x.val - 1.0).abs() < 1e-12);
+        assert!((v.x.deriv - 1.0).abs() < 1e-12);
+        assert!((v.y.val - 2.0).abs() < 1e-12);
+        assert!((v.z.val - 3.0).abs() < 1e-12);
     }
 }

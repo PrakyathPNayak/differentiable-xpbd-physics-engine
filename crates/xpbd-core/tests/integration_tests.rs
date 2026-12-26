@@ -1,5 +1,6 @@
 use xpbd_core::collision::Collider;
-use xpbd_core::constraint::{Constraint, DistanceConstraint};
+use xpbd_core::constraint::{Constraint, DistanceConstraint, VolumeConstraint};
+use xpbd_core::math_utils::tet_volume;
 use xpbd_core::particle::ParticleSystem;
 use xpbd_core::solver::XPBDSolver;
 use xpbd_core::types::{SimConfig, Vec3};
@@ -134,16 +135,16 @@ fn test_energy_conservation() {
 
     let final_energy = compute_energy(&ps, &constraints);
 
-    // XPBD is not perfectly energy-conserving, but shouldn't diverge wildly.
-    // Allow generous tolerance for energy change.
-    let energy_ratio = if initial_energy.abs() > 1e-10 {
-        (final_energy / initial_energy - 1.0).abs()
-    } else {
-        final_energy.abs()
-    };
+    // XPBD uses implicit position-based integration, which is numerically
+    // dissipative (energy may decay toward zero) but should never blow up
+    // above the initial energy.
     assert!(
-        energy_ratio < 5.0,
-        "Energy changed too much: initial={initial_energy}, final={final_energy}, ratio={energy_ratio}"
+        final_energy.is_finite() && final_energy >= 0.0,
+        "Energy must be finite and non-negative: initial={initial_energy}, final={final_energy}"
+    );
+    assert!(
+        final_energy <= initial_energy * 1.01,
+        "Energy grew unexpectedly: initial={initial_energy}, final={final_energy}"
     );
 }
 
@@ -205,4 +206,60 @@ fn test_cloth_no_nan() {
             "NaN detected at particle {i}: {pos:?}"
         );
     }
+}
+
+#[test]
+fn test_volume_constraint_compressed_tet() {
+    let mut ps = ParticleSystem::new();
+    ps.add_particle(Vec3::new(0.0, 0.0, 0.0), Vec3::zeros(), 1.0);
+    ps.add_particle(Vec3::new(1.0, 0.0, 0.0), Vec3::zeros(), 1.0);
+    ps.add_particle(Vec3::new(0.0, 1.0, 0.0), Vec3::zeros(), 1.0);
+    ps.add_particle(Vec3::new(0.0, 0.0, 1.0), Vec3::zeros(), 1.0);
+
+    let rest_vol = tet_volume(
+        ps.positions[0],
+        ps.positions[1],
+        ps.positions[2],
+        ps.positions[3],
+    );
+    let mut constraints: Vec<Box<dyn Constraint>> = vec![Box::new(VolumeConstraint::new(
+        [0, 1, 2, 3],
+        rest_vol,
+        1e-6,
+    ))];
+
+    // Compress the tetrahedron to half its rest volume
+    ps.positions[3] = Vec3::new(0.0, 0.0, 0.5);
+    let initial_vol = tet_volume(
+        ps.positions[0],
+        ps.positions[1],
+        ps.positions[2],
+        ps.positions[3],
+    );
+
+    let config = SimConfig {
+        dt: 1.0 / 60.0,
+        substeps: 4,
+        gravity: Vec3::zeros(),
+        num_solver_iterations: 20,
+        damping: 0.9,
+    };
+    let colliders: Vec<Collider> = Vec::new();
+
+    for _ in 0..30 {
+        XPBDSolver::step(&mut ps, &mut constraints, &colliders, &config);
+    }
+
+    let final_vol = tet_volume(
+        ps.positions[0],
+        ps.positions[1],
+        ps.positions[2],
+        ps.positions[3],
+    );
+    let initial_err = (initial_vol - rest_vol).abs();
+    let final_err = (final_vol - rest_vol).abs();
+    assert!(
+        final_err < initial_err * 0.1,
+        "Volume did not converge to rest volume: rest={rest_vol}, initial={initial_vol}, final={final_vol}"
+    );
 }

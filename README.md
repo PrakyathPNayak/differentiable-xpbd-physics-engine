@@ -1,6 +1,6 @@
 # Differentiable XPBD Physics Engine
 
-[![CI](https://github.com/xpbd-project/differentiable-xpbd-physics-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/xpbd-project/differentiable-xpbd-physics-engine/actions/workflows/ci.yml)
+[![CI](https://github.com/PrakyathPNayak/differentiable-xpbd-physics-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/PrakyathPNayak/differentiable-xpbd-physics-engine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A Rust implementation of Extended Position-Based Dynamics (XPBD) with forward-mode
@@ -66,7 +66,6 @@ XPBDSolver::step(&mut particles, &mut constraints, &[], &config);
 ## Build
 
 ```bash
-source $HOME/.cargo/env
 cargo build --workspace
 ```
 
@@ -108,9 +107,11 @@ Scene files in `scenes/` use the [RON](https://github.com/ron-rs/ron) format:
 
 ## Differentiable Mode
 
-Forward-mode AD via dual numbers allows computing exact gradients of simulation
-outputs with respect to parameters (compliance, initial conditions, etc.) in a
-single forward pass. See [docs/differentiability.md](docs/differentiability.md).
+Forward-mode AD via dual numbers currently differentiates single distance constraint
+projections (`diff_distance_project`) — not full `XPBDSolver` scenes (bending/volume
+constraints and collisions are not yet differentiated). Within that scope, it computes
+exact gradients with respect to compliance, initial positions, and initial velocity in
+a single forward pass. See [docs/differentiability.md](docs/differentiability.md).
 
 ## Performance Characteristics
 
@@ -131,6 +132,7 @@ single forward pass. See [docs/differentiability.md](docs/differentiability.md).
 
 ## Known Limitations
 
+- `xpbd-diff` and `xpbd-inverse` currently differentiate single distance constraints only (not full `XPBDSolver` scenes, bending/volume constraints, or collisions)
 - Collisions are not differentiable (hard position clamping)
 - Singularity at zero particle distance (handled with early return)
 - Forward-mode AD scales linearly with number of input parameters

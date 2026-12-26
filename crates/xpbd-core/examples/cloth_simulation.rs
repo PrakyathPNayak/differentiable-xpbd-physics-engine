@@ -52,21 +52,48 @@ fn main() {
         }
     }
 
-    // Bending constraints along rows
-    for j in 0..n {
-        for i in 0..(n - 2) {
+    // Bending constraints across interior edges of the triangulated grid
+    // (each quad split along the diagonal from (i, j) to (i+1, j+1)).
+    // Horizontal interior edges: edge (i,j)-(i+1,j), opposing (i,j-1) and (i+1,j+1)
+    for j in 1..(n - 1) {
+        for i in 0..(n - 1) {
             let p0 = j * n + i;
             let p1 = j * n + i + 1;
-            let p2 = j * n + i + 2;
-            // Use a simple 4-particle bending: p0-p1 edge, p2 and a neighbor as opposing
-            if j + 1 < n {
-                let p3 = (j + 1) * n + i + 1;
-                constraints.push(Box::new(BendingConstraint::from_particles(
-                    [p0, p1, p2, p3],
-                    &particles,
-                    0.01, // bending compliance (softer than structural)
-                )));
-            }
+            let p2 = (j - 1) * n + i;
+            let p3 = (j + 1) * n + i + 1;
+            constraints.push(Box::new(BendingConstraint::from_particles(
+                [p0, p1, p2, p3],
+                &particles,
+                0.01, // bending compliance (softer than structural)
+            )));
+        }
+    }
+    // Vertical interior edges: edge (i,j)-(i,j+1), opposing (i-1,j) and (i+1,j+1)
+    for j in 0..(n - 1) {
+        for i in 1..(n - 1) {
+            let p0 = j * n + i;
+            let p1 = (j + 1) * n + i;
+            let p2 = j * n + i - 1;
+            let p3 = (j + 1) * n + i + 1;
+            constraints.push(Box::new(BendingConstraint::from_particles(
+                [p0, p1, p2, p3],
+                &particles,
+                0.01,
+            )));
+        }
+    }
+    // Diagonal interior edges: edge (i,j)-(i+1,j+1), opposing (i+1,j) and (i,j+1)
+    for j in 0..(n - 1) {
+        for i in 0..(n - 1) {
+            let p0 = j * n + i;
+            let p1 = (j + 1) * n + i + 1;
+            let p2 = j * n + i + 1;
+            let p3 = (j + 1) * n + i;
+            constraints.push(Box::new(BendingConstraint::from_particles(
+                [p0, p1, p2, p3],
+                &particles,
+                0.01,
+            )));
         }
     }
 
